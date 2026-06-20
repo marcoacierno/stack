@@ -1,0 +1,6 @@
+# compiled binary
+/stack
+
+# go
+*.test
+*.out

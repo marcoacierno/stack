@@ -1,0 +1,48 @@
+// Package cmd wires the stack CLI commands via cobra.
+package cmd
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/spf13/cobra"
+)
+
+// globalFlags holds options available to every subcommand.
+type globalFlags struct {
+	trunk   string // override trunk branch detection
+	verbose bool   // echo underlying git/gh commands
+	dryRun  bool   // print actions without executing them
+}
+
+// newRootCmd constructs the root command with global flags and all subcommands
+// attached. It is a constructor (not a singleton) so tests can build isolated
+// instances.
+func newRootCmd() *cobra.Command {
+	g := &globalFlags{}
+
+	root := &cobra.Command{
+		Use:           "stack",
+		Short:         "Manage stacked GitHub pull requests",
+		Long:          "stack is a CLI for creating, submitting, and restacking chains of dependent GitHub PRs.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+
+	pf := root.PersistentFlags()
+	pf.StringVar(&g.trunk, "trunk", "", "override trunk branch (default: detected from origin/HEAD)")
+	pf.BoolVarP(&g.verbose, "verbose", "v", false, "echo the underlying git/gh commands")
+	pf.BoolVar(&g.dryRun, "dry-run", false, "print actions without executing them")
+
+	root.AddCommand(newVersionCmd())
+
+	return root
+}
+
+// Execute runs the root command and exits non-zero on error.
+func Execute() {
+	if err := newRootCmd().Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
