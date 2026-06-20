@@ -46,6 +46,7 @@ func newRootCmd() *cobra.Command {
 
 	root.AddCommand(newVersionCmd())
 	root.AddCommand(newCreateCmd(g))
+	root.AddCommand(newStatusCmd(g))
 
 	return root
 }

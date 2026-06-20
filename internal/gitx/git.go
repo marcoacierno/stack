@@ -113,6 +113,46 @@ func (g *Git) ConfigSet(key, value string) error {
 	return g.mutate("config", key, value)
 }
 
+// ListBranches returns all local branch names.
+func (g *Git) ListBranches() ([]string, error) {
+	out, err := g.read("for-each-ref", "--format=%(refname:short)", "refs/heads/")
+	if err != nil {
+		return nil, err
+	}
+	if out == "" {
+		return nil, nil
+	}
+	return strings.Split(out, "\n"), nil
+}
+
+// OriginHead returns the default branch tracked by refs/remotes/origin/HEAD
+// (e.g. "main"), or "" if it is not set.
+func (g *Git) OriginHead() (string, error) {
+	out, _, err := g.exec("symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+	if err != nil {
+		if isExitCode(err, 1) || isExitCode(err, 128) {
+			return "", nil // origin/HEAD not set
+		}
+		return "", fmt.Errorf("reading origin/HEAD: %w", err)
+	}
+	return strings.TrimPrefix(out, "origin/"), nil
+}
+
+// AheadBehind returns how many commits branch is ahead of and behind base.
+func (g *Git) AheadBehind(branch, base string) (ahead, behind int, err error) {
+	out, err := g.read("rev-list", "--left-right", "--count", base+"..."+branch)
+	if err != nil {
+		return 0, 0, err
+	}
+	if _, err := fmt.Sscanf(out, "%d\t%d", &behind, &ahead); err != nil {
+		// fall back to space separator
+		if _, err2 := fmt.Sscanf(out, "%d %d", &behind, &ahead); err2 != nil {
+			return 0, 0, fmt.Errorf("parsing rev-list count %q: %w", out, err)
+		}
+	}
+	return ahead, behind, nil
+}
+
 // ConfigUnset removes a git config key. A missing key is not an error.
 func (g *Git) ConfigUnset(key string) error {
 	if g.DryRun {
