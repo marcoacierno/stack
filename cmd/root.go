@@ -47,6 +47,10 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(newVersionCmd())
 	root.AddCommand(newCreateCmd(g))
 	root.AddCommand(newStatusCmd(g))
+	root.AddCommand(newUpCmd(g))
+	root.AddCommand(newDownCmd(g))
+	root.AddCommand(newTrackCmd(g))
+	root.AddCommand(newUntrackCmd(g))
 
 	return root
 }
