@@ -48,6 +48,12 @@ func runSubmit(cmd *cobra.Command, g *globalFlags, draft, yes bool) error {
 	if err != nil {
 		return err
 	}
+	if current == tree.Trunk {
+		return fmt.Errorf("on trunk (%s); check out a stacked branch first", tree.Trunk)
+	}
+	if tree.Parent(current) == "" {
+		return fmt.Errorf("%q is not tracked; run `stack track` first", current)
+	}
 	order := tree.StackOrder(current)
 	if len(order) == 0 {
 		cmd.Println("nothing to submit: current branch is not part of a stack")

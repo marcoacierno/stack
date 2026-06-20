@@ -19,6 +19,19 @@ func TestNumberFromURL(t *testing.T) {
 	}
 }
 
+func TestSubmitGuards(t *testing.T) {
+	chdirTestRepo(t) // on main (trunk), no origin
+
+	if _, err := run("submit"); err == nil {
+		t.Error("submit on trunk should error")
+	}
+
+	gitDo(t, "switch", "-c", "loose", "main") // untracked branch
+	if _, err := run("submit"); err == nil {
+		t.Error("submit on an untracked branch should error")
+	}
+}
+
 func TestReversed(t *testing.T) {
 	if got := reversed([]string{"a", "b", "c"}); !reflect.DeepEqual(got, []string{"c", "b", "a"}) {
 		t.Errorf("reversed = %v", got)
