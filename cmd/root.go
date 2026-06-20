@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/marcoacierno/stack/internal/gitx"
 	"github.com/spf13/cobra"
 )
 
@@ -13,6 +14,15 @@ type globalFlags struct {
 	trunk   string // override trunk branch detection
 	verbose bool   // echo underlying git/gh commands
 	dryRun  bool   // print actions without executing them
+}
+
+// git builds a gitx.Git in the current directory configured from global flags.
+func (g *globalFlags) git(cmd *cobra.Command) *gitx.Git {
+	return &gitx.Git{
+		DryRun:  g.dryRun,
+		Verbose: g.verbose,
+		Log:     cmd.ErrOrStderr(),
+	}
 }
 
 // newRootCmd constructs the root command with global flags and all subcommands
@@ -35,6 +45,7 @@ func newRootCmd() *cobra.Command {
 	pf.BoolVar(&g.dryRun, "dry-run", false, "print actions without executing them")
 
 	root.AddCommand(newVersionCmd())
+	root.AddCommand(newCreateCmd(g))
 
 	return root
 }

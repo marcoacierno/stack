@@ -1,0 +1,127 @@
+// Package gitx is a thin wrapper over the git subprocess. It is the only place
+// in the codebase that executes git, so the rest of the code stays mockable and
+// --dry-run / --verbose are honored in one spot.
+package gitx
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+)
+
+// Git runs git commands in a working directory.
+type Git struct {
+	Dir     string    // working dir for git; empty means the current directory
+	DryRun  bool      // skip mutating commands, logging them instead
+	Verbose bool      // echo each git command before running
+	Log     io.Writer // destination for verbose/dry-run lines; defaults to stderr
+}
+
+func (g *Git) logw() io.Writer {
+	if g.Log != nil {
+		return g.Log
+	}
+	return os.Stderr
+}
+
+// exec runs git with args and returns trimmed stdout, trimmed stderr, and error.
+func (g *Git) exec(args ...string) (string, string, error) {
+	if g.Verbose {
+		fmt.Fprintln(g.logw(), "+ git", strings.Join(args, " "))
+	}
+	c := exec.Command("git", args...)
+	c.Dir = g.Dir
+	var out, errb bytes.Buffer
+	c.Stdout, c.Stderr = &out, &errb
+	err := c.Run()
+	return strings.TrimSpace(out.String()), strings.TrimSpace(errb.String()), err
+}
+
+// read runs a git command expected to succeed and returns its stdout.
+func (g *Git) read(args ...string) (string, error) {
+	out, errs, err := g.exec(args...)
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", args[0], err, errs)
+	}
+	return out, nil
+}
+
+// mutate runs a state-changing git command, honoring DryRun.
+func (g *Git) mutate(args ...string) error {
+	if g.DryRun {
+		fmt.Fprintln(g.logw(), "[dry-run] git", strings.Join(args, " "))
+		return nil
+	}
+	_, errs, err := g.exec(args...)
+	if err != nil {
+		return fmt.Errorf("git %s: %w: %s", args[0], err, errs)
+	}
+	return nil
+}
+
+// isExitCode reports whether err is an exit with the given code.
+func isExitCode(err error, code int) bool {
+	var ee *exec.ExitError
+	return errors.As(err, &ee) && ee.ExitCode() == code
+}
+
+// CurrentBranch returns the name of the checked-out branch.
+func (g *Git) CurrentBranch() (string, error) {
+	return g.read("rev-parse", "--abbrev-ref", "HEAD")
+}
+
+// BranchExists reports whether a local branch with the given name exists.
+func (g *Git) BranchExists(name string) (bool, error) {
+	_, _, err := g.exec("rev-parse", "--verify", "--quiet", "refs/heads/"+name)
+	if err == nil {
+		return true, nil
+	}
+	if isExitCode(err, 1) {
+		return false, nil
+	}
+	return false, fmt.Errorf("checking branch %q: %w", name, err)
+}
+
+// CreateAndCheckout creates a new branch off the current HEAD and checks it out.
+func (g *Git) CreateAndCheckout(name string) error {
+	return g.mutate("switch", "-c", name)
+}
+
+// Checkout switches to an existing branch.
+func (g *Git) Checkout(name string) error {
+	return g.mutate("switch", name)
+}
+
+// ConfigGet returns the value of a git config key, or "" if it is unset.
+func (g *Git) ConfigGet(key string) (string, error) {
+	out, _, err := g.exec("config", "--get", key)
+	if err == nil {
+		return out, nil
+	}
+	if isExitCode(err, 1) {
+		return "", nil // key not present
+	}
+	return "", fmt.Errorf("git config --get %s: %w", key, err)
+}
+
+// ConfigSet sets a git config key to a value.
+func (g *Git) ConfigSet(key, value string) error {
+	return g.mutate("config", key, value)
+}
+
+// ConfigUnset removes a git config key. A missing key is not an error.
+func (g *Git) ConfigUnset(key string) error {
+	if g.DryRun {
+		fmt.Fprintln(g.logw(), "[dry-run] git config --unset", key)
+		return nil
+	}
+	_, errs, err := g.exec("config", "--unset", key)
+	if err == nil || isExitCode(err, 5) { // exit 5 = key did not exist
+		return nil
+	}
+	return fmt.Errorf("git config --unset %s: %w: %s", key, err, errs)
+}
