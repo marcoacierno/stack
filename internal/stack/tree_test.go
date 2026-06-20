@@ -29,6 +29,21 @@ func TestBuildLinear(t *testing.T) {
 	}
 }
 
+func TestStackOrderConsistent(t *testing.T) {
+	// Linear main <- a <- b <- c. From any branch, submitting yields the whole
+	// stack in the same bottom-to-top order.
+	tr, err := BuildTree("main", map[string]string{"a": "main", "b": "a", "c": "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"a", "b", "c"}
+	for _, from := range []string{"a", "b", "c"} {
+		if got := tr.StackOrder(from); !reflect.DeepEqual(got, want) {
+			t.Errorf("StackOrder(%q) = %v, want %v", from, got, want)
+		}
+	}
+}
+
 func TestBuildBranching(t *testing.T) {
 	tr, err := BuildTree("main", map[string]string{"a": "main", "b": "a", "c": "a"})
 	if err != nil {

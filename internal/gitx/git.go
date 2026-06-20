@@ -138,6 +138,26 @@ func (g *Git) OriginHead() (string, error) {
 	return strings.TrimPrefix(out, "origin/"), nil
 }
 
+// RemoteBranchExists reports whether origin already has the named branch.
+func (g *Git) RemoteBranchExists(branch string) (bool, error) {
+	out, errs, err := g.exec("ls-remote", "--heads", "origin", branch)
+	if err != nil {
+		return false, fmt.Errorf("git ls-remote origin %s: %w: %s", branch, err, errs)
+	}
+	return out != "", nil
+}
+
+// PushForceWithLease pushes branch to origin with --force-with-lease, setting
+// upstream. It never falls back to a bare --force.
+func (g *Git) PushForceWithLease(branch string) error {
+	return g.mutate("push", "--force-with-lease", "-u", "origin", branch)
+}
+
+// CommitSubject returns the subject line of branch's latest commit.
+func (g *Git) CommitSubject(branch string) (string, error) {
+	return g.read("log", "-1", "--format=%s", branch)
+}
+
 // AheadBehind returns how many commits branch is ahead of and behind base.
 func (g *Git) AheadBehind(branch, base string) (ahead, behind int, err error) {
 	out, err := g.read("rev-list", "--left-right", "--count", base+"..."+branch)

@@ -110,6 +110,32 @@ func (t *Tree) Descendants(branch string) []string {
 	return out
 }
 
+// StackOrder returns the full stack containing branch — its trunk-exclusive
+// ancestors (base first), then branch, then its descendants (parent before
+// child) — ordered bottom to top. From any branch in a linear stack this yields
+// the same list, so submitting from anywhere submits the whole stack.
+func (t *Tree) StackOrder(branch string) []string {
+	var order []string
+	anc := t.Ancestors(branch) // [parent, ..., trunk]
+	for i := len(anc) - 1; i >= 0; i-- {
+		if anc[i] != t.Trunk {
+			order = append(order, anc[i])
+		}
+	}
+	order = append(order, branch)
+	order = append(order, t.preorder(branch)...)
+	return order
+}
+
+func (t *Tree) preorder(branch string) []string {
+	var out []string
+	for _, c := range t.ChildrenOf(branch) {
+		out = append(out, c)
+		out = append(out, t.preorder(c)...)
+	}
+	return out
+}
+
 // DetectTrunk resolves the trunk branch: an explicit override wins, else
 // origin/HEAD, else the first of main/master that exists.
 func DetectTrunk(g *gitx.Git, override string) (string, error) {

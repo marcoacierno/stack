@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/marcoacierno/stack/internal/ghx"
 	"github.com/marcoacierno/stack/internal/gitx"
 	"github.com/spf13/cobra"
 )
@@ -19,6 +20,15 @@ type globalFlags struct {
 // git builds a gitx.Git in the current directory configured from global flags.
 func (g *globalFlags) git(cmd *cobra.Command) *gitx.Git {
 	return &gitx.Git{
+		DryRun:  g.dryRun,
+		Verbose: g.verbose,
+		Log:     cmd.ErrOrStderr(),
+	}
+}
+
+// gh builds a ghx.GH configured from global flags.
+func (g *globalFlags) gh(cmd *cobra.Command) *ghx.GH {
+	return &ghx.GH{
 		DryRun:  g.dryRun,
 		Verbose: g.verbose,
 		Log:     cmd.ErrOrStderr(),
@@ -47,6 +57,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(newVersionCmd())
 	root.AddCommand(newCreateCmd(g))
 	root.AddCommand(newStatusCmd(g))
+	root.AddCommand(newSubmitCmd(g))
 	root.AddCommand(newUpCmd(g))
 	root.AddCommand(newDownCmd(g))
 	root.AddCommand(newTrackCmd(g))
