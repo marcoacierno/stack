@@ -79,7 +79,10 @@ func newRootCmd() *cobra.Command {
 
 // Execute runs the root command and exits non-zero on error.
 func Execute() {
-	if err := newRootCmd().Execute(); err != nil {
+	root := newRootCmd()
+	root.SetOut(os.Stdout) // command output to stdout; errors go to stderr below
+	root.SetErr(os.Stderr)
+	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		code := 1
 		var ec exitError
