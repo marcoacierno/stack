@@ -204,14 +204,23 @@ func (g *Git) RebaseOnto(newBase, upstream, branch string) error {
 	return g.mutate("rebase", "--onto", newBase, upstream, branch)
 }
 
+// GitDir returns the absolute path to the repository's .git directory.
+func (g *Git) GitDir() (string, error) {
+	dir, err := g.read("rev-parse", "--git-dir")
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(g.Dir, dir)
+	}
+	return dir, nil
+}
+
 // RebaseInProgress reports whether a rebase is currently underway.
 func (g *Git) RebaseInProgress() (bool, error) {
-	gitDir, err := g.read("rev-parse", "--git-dir")
+	gitDir, err := g.GitDir()
 	if err != nil {
 		return false, err
-	}
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(g.Dir, gitDir)
 	}
 	for _, d := range []string{"rebase-merge", "rebase-apply"} {
 		if _, err := os.Stat(filepath.Join(gitDir, d)); err == nil {

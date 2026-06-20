@@ -1,12 +1,33 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 
+	"github.com/marcoacierno/stack/internal/gitx"
 	"github.com/marcoacierno/stack/internal/stack"
 	"github.com/spf13/cobra"
 )
+
+// restackStep is a single rebase, with its target and the base tip captured
+// before any rebasing so a child replays exactly its own commits.
+type restackStep struct {
+	Branch  string `json:"branch"`
+	Target  string `json:"target"`
+	OldBase string `json:"oldBase"`
+}
+
+// restackState is persisted under .git when a restack stops on a conflict, so
+// --continue can resume the remaining steps with their original bases instead of
+// re-deriving them (which would be wrong once lower branches have moved).
+type restackState struct {
+	Current   string        `json:"current"`
+	Remaining []restackStep `json:"remaining"`
+	Drop      []string      `json:"drop,omitempty"`
+}
 
 func newRestackCmd(g *globalFlags) *cobra.Command {
 	var yes, cont, abort bool
@@ -29,32 +50,33 @@ func runRestack(cmd *cobra.Command, g *globalFlags, yes, cont, abort bool) error
 	git := g.git(cmd)
 	gh := g.gh(cmd)
 
+	statePath, err := restackStatePath(git)
+	if err != nil {
+		return err
+	}
+
 	if abort {
-		if err := git.RebaseAbort(); err != nil {
-			return err
+		if ip, _ := git.RebaseInProgress(); ip {
+			if err := git.RebaseAbort(); err != nil {
+				return err
+			}
 		}
+		_ = os.Remove(statePath)
 		cmd.Println("restack aborted")
 		return nil
 	}
 
 	if cont {
-		if err := git.RebaseContinue(); err != nil {
-			if ip, _ := git.RebaseInProgress(); ip {
-				cmd.Println("conflicts remain; resolve them, `git add`, then run `stack restack --continue`")
-				return exitError{3, errors.New("rebase still in progress")}
-			}
-			return err
-		}
-		// Resolved: fall through and run a fresh pass to finish the rest. Already
-		// rebased branches replay as no-ops, so this is safe to repeat.
-	} else if ip, err := git.RebaseInProgress(); err == nil && ip {
+		return continueRestack(cmd, git, statePath)
+	}
+
+	if ip, err := git.RebaseInProgress(); err == nil && ip {
 		return fmt.Errorf("a rebase is in progress; run `stack restack --continue` or `--abort`")
 	}
 
 	if err := git.Fetch(); err != nil {
 		return err
 	}
-
 	tree, err := stack.Load(git, g.trunk)
 	if err != nil {
 		return err
@@ -64,13 +86,16 @@ func runRestack(cmd *cobra.Command, g *globalFlags, yes, cont, abort bool) error
 		return err
 	}
 
-	// Merge-sync: reparent children of merged branches onto trunk and drop the
-	// merged branches' metadata (the branches themselves are left for the user).
+	// Merge-sync (best-effort): reparent children of merged branches onto trunk
+	// and drop the merged branches' metadata. If gh can't be queried, skip it
+	// rather than blocking the rebase.
 	merged := map[string]bool{}
 	for _, b := range tree.Descendants(tree.Trunk) {
 		pr, found, err := gh.PRView(b)
 		if err != nil {
-			return err
+			fmt.Fprintln(cmd.ErrOrStderr(), "warning: skipping merge detection:", err)
+			merged = map[string]bool{}
+			break
 		}
 		if found && pr.State == "MERGED" {
 			merged[b] = true
@@ -117,7 +142,7 @@ func runRestack(cmd *cobra.Command, g *globalFlags, yes, cont, abort bool) error
 		}
 	}
 
-	// Fast-forward local trunk to origin so the bottom branches rebase onto the
+	// Fast-forward local trunk to origin so bottom branches rebase onto the
 	// latest trunk, but only when it is a clean fast-forward.
 	if ff, _ := git.CommitsContainedIn(tree.Trunk, "origin/"+tree.Trunk); ff {
 		if err := git.UpdateRef("refs/heads/"+tree.Trunk, "origin/"+tree.Trunk); err != nil {
@@ -125,22 +150,62 @@ func runRestack(cmd *cobra.Command, g *globalFlags, yes, cont, abort bool) error
 		}
 	}
 
-	// Capture each branch's current base tip before anything moves, so a child
-	// replays exactly its own commits onto its rebased parent.
-	oldBase := map[string]string{}
+	// Capture every base tip up front, before anything moves.
+	rsteps := make([]restackStep, 0, len(steps))
 	for _, s := range steps {
 		tip, err := git.RevParse(s.Parent)
 		if err != nil {
 			return err
 		}
-		oldBase[s.Branch] = tip
+		rsteps = append(rsteps, restackStep{
+			Branch:  s.Branch,
+			Target:  rebaseTarget(tree, s.Parent),
+			OldBase: tip,
+		})
 	}
 
-	for _, s := range steps {
-		target := rebaseTarget(tree, s.Parent)
-		if err := git.RebaseOnto(target, oldBase[s.Branch], s.Branch); err != nil {
+	return executeSteps(cmd, git, rsteps, current, sync.Drop, statePath)
+}
+
+// continueRestack finishes the in-progress rebase, then resumes the remaining
+// steps from persisted state without re-planning.
+func continueRestack(cmd *cobra.Command, git *gitx.Git, statePath string) error {
+	if ip, _ := git.RebaseInProgress(); ip {
+		if err := git.RebaseContinue(); err != nil {
+			if ip2, _ := git.RebaseInProgress(); ip2 {
+				cmd.Println("conflicts remain; resolve them, `git add`, then run `stack restack --continue`")
+				return exitError{3, errors.New("rebase still in progress")}
+			}
+			return err
+		}
+	}
+
+	st, err := loadRestackState(statePath)
+	if err != nil {
+		return err
+	}
+	if st == nil {
+		cmd.Println("nothing to continue")
+		return nil
+	}
+	return executeSteps(cmd, git, st.Remaining, st.Current, st.Drop, statePath)
+}
+
+// executeSteps rebases each step in order. On a conflict it persists the
+// remaining steps and stops with exit code 3; on success it clears the state,
+// restores the original branch, and reports.
+func executeSteps(cmd *cobra.Command, git *gitx.Git, steps []restackStep, current string, drop []string, statePath string) error {
+	for i, s := range steps {
+		if err := git.RebaseOnto(s.Target, s.OldBase, s.Branch); err != nil {
 			if ip, _ := git.RebaseInProgress(); ip {
-				cmd.Printf("conflict while rebasing %s onto %s\n", s.Branch, target)
+				if err := saveRestackState(statePath, restackState{
+					Current:   current,
+					Remaining: steps[i+1:],
+					Drop:      drop,
+				}); err != nil {
+					return err
+				}
+				cmd.Printf("conflict while rebasing %s onto %s\n", s.Branch, s.Target)
 				cmd.Println("resolve the conflicts, `git add` them, then run `stack restack --continue` (or `--abort`)")
 				return exitError{3, errors.New("rebase stopped on conflicts")}
 			}
@@ -148,18 +213,25 @@ func runRestack(cmd *cobra.Command, g *globalFlags, yes, cont, abort bool) error
 		}
 	}
 
-	if ok, _ := git.BranchExists(current); ok {
-		if err := git.Checkout(current); err != nil {
-			return err
+	_ = os.Remove(statePath)
+	if current != "" {
+		if ok, _ := git.BranchExists(current); ok {
+			if err := git.Checkout(current); err != nil {
+				return err
+			}
 		}
 	}
 
-	cmd.Println("restacked:")
-	for _, s := range steps {
-		cmd.Printf("  %s onto %s\n", s.Branch, s.Parent)
+	if len(steps) == 0 {
+		cmd.Println("restack complete")
+	} else {
+		cmd.Println("restacked:")
+		for _, s := range steps {
+			cmd.Printf("  %s onto %s\n", s.Branch, s.Target)
+		}
 	}
-	if len(sync.Drop) > 0 {
-		cmd.Printf("merged (now safe to delete): %v\n", sync.Drop)
+	if len(drop) > 0 {
+		cmd.Printf("merged (now safe to delete): %v\n", drop)
 	}
 	return nil
 }
@@ -171,4 +243,35 @@ func rebaseTarget(t *stack.Tree, parent string) string {
 		return "origin/" + t.Trunk
 	}
 	return parent
+}
+
+func restackStatePath(git *gitx.Git) (string, error) {
+	dir, err := git.GitDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "stack-restack.json"), nil
+}
+
+func saveRestackState(path string, st restackState) error {
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o644)
+}
+
+func loadRestackState(path string) (*restackState, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var st restackState
+	if err := json.Unmarshal(b, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
 }
