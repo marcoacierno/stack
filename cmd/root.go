@@ -2,6 +2,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -9,6 +10,15 @@ import (
 	"github.com/marcoacierno/stack/internal/gitx"
 	"github.com/spf13/cobra"
 )
+
+// exitError carries a specific process exit code out of a command.
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e exitError) Error() string { return e.err.Error() }
+func (e exitError) Code() int     { return e.code }
 
 // globalFlags holds options available to every subcommand.
 type globalFlags struct {
@@ -58,6 +68,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(newCreateCmd(g))
 	root.AddCommand(newStatusCmd(g))
 	root.AddCommand(newSubmitCmd(g))
+	root.AddCommand(newRestackCmd(g))
 	root.AddCommand(newUpCmd(g))
 	root.AddCommand(newDownCmd(g))
 	root.AddCommand(newTrackCmd(g))
@@ -70,6 +81,11 @@ func newRootCmd() *cobra.Command {
 func Execute() {
 	if err := newRootCmd().Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+		code := 1
+		var ec exitError
+		if errors.As(err, &ec) {
+			code = ec.code
+		}
+		os.Exit(code)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -35,6 +36,8 @@ func (g *Git) exec(args ...string) (string, string, error) {
 	}
 	c := exec.Command("git", args...)
 	c.Dir = g.Dir
+	// Never let git open an interactive editor (e.g. during rebase).
+	c.Env = append(os.Environ(), "GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true")
 	var out, errb bytes.Buffer
 	c.Stdout, c.Stderr = &out, &errb
 	err := c.Run()
@@ -171,6 +174,66 @@ func (g *Git) AheadBehind(branch, base string) (ahead, behind int, err error) {
 		}
 	}
 	return ahead, behind, nil
+}
+
+// RevParse resolves a ref to its commit SHA.
+func (g *Git) RevParse(ref string) (string, error) {
+	return g.read("rev-parse", ref)
+}
+
+// Fetch updates remote-tracking refs from origin.
+func (g *Git) Fetch() error {
+	return g.mutate("fetch", "--prune", "origin")
+}
+
+// CommitsContainedIn reports whether branch is fully contained in base (i.e.
+// branch's tip is an ancestor of base).
+func (g *Git) CommitsContainedIn(branch, base string) (bool, error) {
+	_, _, err := g.exec("merge-base", "--is-ancestor", branch, base)
+	if err == nil {
+		return true, nil
+	}
+	if isExitCode(err, 1) {
+		return false, nil
+	}
+	return false, fmt.Errorf("merge-base --is-ancestor %s %s: %w", branch, base, err)
+}
+
+// RebaseOnto replays branch's commits (those after upstream) onto newBase.
+func (g *Git) RebaseOnto(newBase, upstream, branch string) error {
+	return g.mutate("rebase", "--onto", newBase, upstream, branch)
+}
+
+// RebaseInProgress reports whether a rebase is currently underway.
+func (g *Git) RebaseInProgress() (bool, error) {
+	gitDir, err := g.read("rev-parse", "--git-dir")
+	if err != nil {
+		return false, err
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(g.Dir, gitDir)
+	}
+	for _, d := range []string{"rebase-merge", "rebase-apply"} {
+		if _, err := os.Stat(filepath.Join(gitDir, d)); err == nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// RebaseContinue resumes an in-progress rebase after conflict resolution.
+func (g *Git) RebaseContinue() error {
+	return g.mutate("rebase", "--continue")
+}
+
+// RebaseAbort aborts an in-progress rebase.
+func (g *Git) RebaseAbort() error {
+	return g.mutate("rebase", "--abort")
+}
+
+// UpdateRef points ref at target (used to fast-forward local trunk to origin).
+func (g *Git) UpdateRef(ref, target string) error {
+	return g.mutate("update-ref", ref, target)
 }
 
 // ConfigUnset removes a git config key. A missing key is not an error.
