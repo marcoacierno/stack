@@ -19,10 +19,14 @@ to `git` and the [`gh` CLI](https://cli.github.com/), so it reuses your existing
 ## Install
 
 ```sh
-go build -o stack .
-# then put ./stack on your PATH, e.g.
-mv stack ~/bin/
+make install
 ```
+
+This builds `stack` (stamping the version from `git describe`) and installs it to
+`~/.local/bin/stack`, which is on your PATH — so `stack` works from any directory.
+Install elsewhere with `make install BINDIR=/somewhere/on/PATH`, and remove it
+with `make uninstall`. If the install dir isn't on your PATH, the command prints a
+note telling you to add it.
 
 ## How it works
 
